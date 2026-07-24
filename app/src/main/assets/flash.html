@@ -329,7 +329,7 @@ const terminal = {
 // ─── Подключение к чипу ───────────────────────────────────────────────────────
 // Каждая попытка — со своим AndroidSerialPort: его ReadableStream одноразовый
 // (закрывается по __usbDisconnected), переиспользовать после disconnect нельзя.
-async function connectLoader(mode) {
+async function connectLoader(mode, attempts) {
   const serialPort = new AndroidSerialPort();
   const res = Android.connect();
   if (res !== 'ok') throw new Error(res);
@@ -339,6 +339,20 @@ async function connectLoader(mode) {
   // changeBaud при baudrate == 115200 — иначе линк рвётся после смены.
   const transport = new esptool.Transport(serialPort, false);
   const loader = new esptool.ESPLoader({ transport, baudrate: 115200, terminal });
+
+  if (attempts) {
+    // main() всегда даёт connect семь попыток. Когда плата не в download mode,
+    // каждая упирается в таймаут записи (~10 с) — полторы минуты ожидания ради
+    // предсказуемого отказа. Здесь повторяем шаги main() сами, чтобы задать
+    // число попыток; changeBaud и readFlashId не нужны.
+    await loader.connect(mode, attempts);
+    const chip = await loader.chip.getChipDescription(loader);
+    loader.info('Chip is ' + chip);
+    if (loader.chip.postConnect) await loader.chip.postConnect(loader);
+    await loader.runStub();
+    return { loader, serialPort, chip };
+  }
+
   const chip = await loader.main(mode);
   return { loader, serialPort, chip };
 }
@@ -351,13 +365,13 @@ async function connectLoader(mode) {
 // (CP210x/CH340), где он и работает штатно.
 async function openChip() {
   try {
-    return await connectLoader('no_reset');
+    return await connectLoader('no_reset', 2);
   } catch (e) {
     log(t().resetFailed(e.message), 'err');
     log(t().retryWithReset, 'info');
     try { Android.disconnect(); } catch(_) {}
     await new Promise(r => setTimeout(r, 800));
-    return await connectLoader('default_reset');
+    return await connectLoader('default_reset', 3);
   }
 }
 
@@ -444,6 +458,7 @@ async function doFlash() {
 
   try {
     setProgress(t().syncing, 5);
+    log(t().bootHint, 'info');   // до попытки: чаще всего дело именно в этом
     session = await openChip();
     log(t().chip(session.chip), 'ok');
 
