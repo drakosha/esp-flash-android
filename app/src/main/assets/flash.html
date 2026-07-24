@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>ESP Flash</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* targetSdk 36 — Android рисует окно edge-to-edge, под статус-баром и
+     панелью навигации. Отступы берём из safe-area, иначе заголовок уезжает
+     под часы, а хвост лога — под системные кнопки. */
+  body { font-family: 'Roboto', sans-serif; background: #121212; color: #e0e0e0;
+         display: flex; flex-direction: column; min-height: 100vh;
+         padding: calc(20px + env(safe-area-inset-top, 0px)) 16px
+                  calc(20px + env(safe-area-inset-bottom, 0px)); }
+  .head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 4px; }
+  h1 { font-size: 22px; font-weight: 500; color: #fff; }
+  .lang { font-size: 13px; color: #888; }
+  .lang b { color: #2196f3; }
+  .sub { font-size: 13px; color: #888; margin-bottom: 20px; }
+  .status-row { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: #555; flex-shrink: 0; }
+  .dot.connected { background: #4caf50; }
+  .dot.error { background: #f44336; }
+  .status-text { font-size: 15px; }
+  .card { background: #1e1e1e; border-radius: 8px; padding: 14px; margin-bottom: 18px;
+          border-left: 3px solid #2196f3; }
+  .card p { font-size: 14px; line-height: 1.7; color: #bbb; }
+  .card b { color: #fff; }
+  label.field { display: block; font-size: 12px; color: #888; margin-bottom: 6px; }
+  select, input { background: #262626; color: #e0e0e0; border: 1px solid #383838;
+                  border-radius: 6px; padding: 10px; font-size: 14px; font-family: inherit; }
+  select { width: 100%; margin-bottom: 16px; }
+  .part { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .part input.offset { width: 92px; font-family: monospace; }
+  .part button.file { flex: 1; text-align: left; padding: 10px; margin: 0; font-weight: 400;
+                      font-size: 13px; background: #262626; border: 1px solid #383838;
+                      color: #e0e0e0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .part button.file.set { color: #4caf50; }
+  .part button.del { width: 40px; padding: 10px 0; margin: 0; background: #2a2a2a; color: #888; }
+  button {
+    width: 100%; padding: 15px; font-size: 16px; font-weight: 600;
+    background: #1976d2; color: #fff; border: none; border-radius: 8px;
+    margin-bottom: 12px; letter-spacing: 0.3px;
+  }
+  button:disabled { background: #333; color: #666; }
+  button.secondary { background: #2a2a2a; color: #bbb; font-size: 14px; font-weight: 500; padding: 12px; }
+  button.danger { background: #5c1f1f; color: #ef9a9a; font-size: 14px; font-weight: 500; padding: 12px; }
+  .progress-wrap { margin-bottom: 10px; display: none; }
+  .progress-label { font-size: 13px; color: #aaa; margin-bottom: 6px; }
+  .progress-bar { height: 6px; background: #333; border-radius: 3px; overflow: hidden; }
+  .progress-fill { height: 100%; background: #2196f3; width: 0%; transition: width 0.2s; border-radius: 3px; }
+
+  /* Лог — выезжающая снизу панель: в потоке страницы он уезжал за край
+     экрана и последние строки терялись именно тогда, когда нужны. */
+  .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+              opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 10; }
+  .backdrop.open { opacity: 1; pointer-events: auto; }
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 11;
+           background: #0a0a0a; border-radius: 14px 14px 0 0;
+           box-shadow: 0 -6px 24px rgba(0,0,0,0.6);
+           transform: translateY(100%); transition: transform 0.22s ease-out;
+           display: flex; flex-direction: column; max-height: 75vh; }
+  .sheet.open { transform: translateY(0); }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between;
+                padding: 14px 16px 10px; border-bottom: 1px solid #1e1e1e; }
+  .sheet-head h2 { font-size: 15px; font-weight: 500; color: #fff; }
+  .sheet-head button { width: auto; margin: 0; padding: 6px 14px; font-size: 14px;
+                       background: #262626; color: #bbb; }
+  .log { padding: 12px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+         font-family: monospace; font-size: 12px;
+         line-height: 1.6; overflow-y: auto; color: #ccc; white-space: pre-wrap; }
+  .log .err { color: #f44336; }
+  .log .ok  { color: #4caf50; }
+  .log .info { color: #2196f3; }
+  .log-btn { background: #262626; color: #bbb; font-size: 14px; font-weight: 500; padding: 12px; }
+  .log-btn .badge { color: #f44336; }
+</style>
+</head>
+<body>
+
+<div class="head">
+  <h1>ESP Flash</h1>
+  <div class="lang" id="langSwitch"></div>
+</div>
+<div class="sub" id="subtitle"></div>
+
+<div class="status-row">
+  <div class="dot" id="usbDot"></div>
+  <span class="status-text" id="usbStatus"></span>
+</div>
+
+<div class="card">
+  <p id="instructions"></p>
+</div>
+
+<div id="picker">
+  <label class="field" id="presetLabel"></label>
+  <select id="preset"></select>
+  <div id="parts"></div>
+  <button class="secondary" id="addPart"></button>
+</div>
+
+<button id="flashBtn" disabled></button>
+
+<div class="progress-wrap" id="progressWrap">
+  <div class="progress-label" id="progressLabel"></div>
+  <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+</div>
+
+<button class="log-btn" id="logBtn"></button>
+<button class="danger" id="eraseBtn"></button>
+
+<div class="backdrop" id="backdrop"></div>
+<div class="sheet" id="logSheet">
+  <div class="sheet-head">
+    <h2 id="logTitle"></h2>
+    <button id="logClose"></button>
+  </div>
+  <div class="log" id="log"></div>
+</div>
+
+<script src="esptool.bundle.js"></script>
+<script>
+// ─── i18n ─────────────────────────────────────────────────────────────────────
+const I18N = {
+  en: {
+    subtitleGeneric: 'Flash Espressif chips over USB OTG',
+    subtitleEmbedded: (n, v) => `${n}${v ? ' ' + v : ''}`,
+    usbNone: 'No device',
+    usbConnected: dev => dev ? `Connected: ${dev}` : 'Device connected',
+    usbDetached: 'USB disconnected',
+    usbDenied: 'USB permission denied',
+    instructions: '<b>1.</b> Connect the board to the phone via USB OTG<br>' +
+                  '<b>2.</b> Hold BOOT, tap RESET, release BOOT<br>' +
+                  '<b>3.</b> Pick the binaries and tap Flash',
+    instructionsEmbedded: '<b>1.</b> Connect the board to the phone via USB OTG<br>' +
+                          '<b>2.</b> Hold BOOT, tap RESET, release BOOT<br>' +
+                          '<b>3.</b> Tap Flash',
+    presetLabel: 'Chip / layout preset',
+    addPart: '+ Add partition',
+    pickFile: 'Pick file…',
+    flash: 'Flash',
+    erase: 'Erase whole flash',
+    eraseConfirm: 'Erase the entire flash chip? Everything on the board will be lost.',
+    erasing: 'Erasing flash, this takes a while…',
+    erased: 'Flash erased',
+    syncing: 'Connecting to chip…',
+    flashing: 'Flashing…',
+    done: 'Done!',
+    chip: c => `Chip: ${c}`,
+    loading: 'Loading binaries…',
+    noParts: 'Pick at least one file to flash',
+    emptyPart: p => `No data for partition ${p} — pick the file again`,
+    noOffset: 'Every partition needs an offset (e.g. 0x10000)',
+    success: 'Flashing finished successfully',
+    afterFlash: 'Disconnect USB and reboot the board.',
+    resetFailed: e => `Plain connect failed: ${e}`,
+    retryWithReset: 'Reopening USB, retrying with a DTR/RTS reset…',
+    error: e => `Error: ${e}`,
+    bootHint: 'Hold BOOT, tap RESET, release BOOT and try again.',
+    usbOpen: 'USB port open',
+    logBtn: 'Log',
+    logTitle: 'Log',
+    close: 'Close',
+  },
+  ru: {
+    subtitleGeneric: 'Прошивка чипов Espressif по USB OTG',
+    subtitleEmbedded: (n, v) => `${n}${v ? ' ' + v : ''}`,
+    usbNone: 'Устройство не подключено',
+    usbConnected: dev => dev ? `Подключено: ${dev}` : 'Устройство подключено',
+    usbDetached: 'USB отключён',
+    usbDenied: 'Разрешение USB отклонено',
+    instructions: '<b>1.</b> Подключите плату к телефону по USB OTG<br>' +
+                  '<b>2.</b> Зажмите BOOT, нажмите RESET, отпустите BOOT<br>' +
+                  '<b>3.</b> Выберите файлы и нажмите «Прошить»',
+    instructionsEmbedded: '<b>1.</b> Подключите плату к телефону по USB OTG<br>' +
+                          '<b>2.</b> Зажмите BOOT, нажмите RESET, отпустите BOOT<br>' +
+                          '<b>3.</b> Нажмите «Прошить»',
+    presetLabel: 'Чип / раскладка разделов',
+    addPart: '+ Добавить раздел',
+    pickFile: 'Выбрать файл…',
+    flash: 'Прошить',
+    erase: 'Стереть всю флеш-память',
+    eraseConfirm: 'Стереть флеш-память целиком? Всё содержимое платы будет потеряно.',
+    erasing: 'Стирание флеша, это долго…',
+    erased: 'Флеш стёрт',
+    syncing: 'Соединение с чипом…',
+    flashing: 'Прошивка…',
+    done: 'Готово!',
+    chip: c => `Чип: ${c}`,
+    loading: 'Загрузка файлов прошивки…',
+    noParts: 'Выберите хотя бы один файл',
+    emptyPart: p => `Нет данных для раздела ${p} — выберите файл заново`,
+    noOffset: 'У каждого раздела должен быть адрес (например 0x10000)',
+    success: 'Прошивка завершена успешно',
+    afterFlash: 'Отключите USB и перезагрузите плату.',
+    resetFailed: e => `Без сброса не вышло: ${e}`,
+    retryWithReset: 'Переоткрываю USB, пробую со сбросом DTR/RTS…',
+    error: e => `Ошибка: ${e}`,
+    bootHint: 'Зажмите BOOT, нажмите RESET, отпустите BOOT и повторите.',
+    usbOpen: 'USB-порт открыт',
+    logBtn: 'Лог',
+    logTitle: 'Лог',
+    close: 'Закрыть',
+  },
+};
+
+let lang = (navigator.language || 'en').toLowerCase().startsWith('ru') ? 'ru' : 'en';
+const t = () => I18N[lang];
+
+// ─── Пресеты раскладок ────────────────────────────────────────────────────────
+// ESP32 грузит второй загрузчик с 0x1000, все остальные чипы Espressif — с 0x0.
+const PRESETS = [
+  { id: 'esp32s3', label: 'ESP32-S3 / S2 / C3 / C6 / H2',
+    parts: [{ offset: '0x0' }, { offset: '0x8000' }, { offset: '0x10000' }] },
+  { id: 'esp32', label: 'ESP32',
+    parts: [{ offset: '0x1000' }, { offset: '0x8000' }, { offset: '0x10000' }] },
+  { id: 'merged', label: 'Merged image (single .bin)',
+    parts: [{ offset: '0x0' }] },
+];
+
+// ─── Состояние ────────────────────────────────────────────────────────────────
+// part: { offset: '0x10000', slot: 3, name: 'firmware.bin', size: 1484400,
+//         asset: 'firmware.bin' }  — asset задан только в embedded-режиме
+let parts = [];
+let embedded = null;      // манифест зашитой прошивки или null
+let nextSlot = 0;
+
+// ─── Утилиты ─────────────────────────────────────────────────────────────────
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+function bytesToB64(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
+  return btoa(s);
+}
+let unreadLog = 0;
+
+function log(msg, cls) {
+  try { console.log(msg); } catch(_) {}  // зеркало в logcat (тег FlashLog)
+  const el = document.getElementById('log');
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+  if (!document.getElementById('logSheet').classList.contains('open')) {
+    unreadLog++;
+    renderLogBtn();
+  }
+}
+
+function renderLogBtn() {
+  const btn = document.getElementById('logBtn');
+  btn.innerHTML = unreadLog
+    ? `${t().logBtn} <span class="badge">•${unreadLog}</span>`
+    : t().logBtn;
+}
+
+function openLog() {
+  document.getElementById('logSheet').classList.add('open');
+  document.getElementById('backdrop').classList.add('open');
+  unreadLog = 0;
+  renderLogBtn();
+  const el = document.getElementById('log');
+  el.scrollTop = el.scrollHeight;
+}
+
+function closeLog() {
+  document.getElementById('logSheet').classList.remove('open');
+  document.getElementById('backdrop').classList.remove('open');
+}
+function setProgress(label, pct) {
+  document.getElementById('progressLabel').textContent = label;
+  document.getElementById('progressFill').style.width = pct + '%';
+}
+function fmtSize(bytes) {
+  if (!bytes) return '';
+  return bytes >= 1024 * 1024 ? (bytes / 1024 / 1024).toFixed(1) + ' MB'
+                              : Math.round(bytes / 1024) + ' KB';
+}
+
+// ─── Мост к Android-порту в виде WebSerial-совместимого объекта ───────────────
+// esptool-js ждёт SerialPort с readable/writable и setSignals; Android отдаёт
+// байты через синхронные вызовы моста, поэтому поток тянущий (pull).
+class AndroidSerialPort {
+  constructor() {
+    this._closed = false;
+    this.readable = new ReadableStream({
+      pull: async ctrl => {
+        while (!this._closed) {
+          const b64 = Android.readData();
+          if (b64) { ctrl.enqueue(b64ToBytes(b64)); return; }
+          await new Promise(r => setTimeout(r, 4));
+        }
+        try { ctrl.close(); } catch(_) {}
+      },
+      cancel: () => { this._closed = true; }
+    });
+
+    this.writable = new WritableStream({
+      write: chunk => { Android.write(bytesToB64(chunk)); }
+    });
+
+    window.__usbDisconnected = () => { this._closed = true; };
+  }
+  async open() { /* порт открывается через Android.connect() */ }
+  async close() { this._closed = true; Android.disconnect(); }
+  getInfo() { return { usbVendorId: 0x303A, usbProductId: 0x1001 }; }
+  async setSignals({ requestToSend, dataTerminalReady } = {}) {
+    Android.setSignals(
+      requestToSend  !== undefined ? (requestToSend  ? 1 : 0) : -1,
+      dataTerminalReady !== undefined ? (dataTerminalReady ? 1 : 0) : -1
+    );
+  }
+}
+
+const terminal = {
+  clean: () => {},
+  writeLine: s => log(s),
+  write:     s => log(s),
+};
+
+// ─── Подключение к чипу ───────────────────────────────────────────────────────
+// Каждая попытка — со своим AndroidSerialPort: его ReadableStream одноразовый
+// (закрывается по __usbDisconnected), переиспользовать после disconnect нельзя.
+async function connectLoader(mode) {
+  const serialPort = new AndroidSerialPort();
+  const res = Android.connect();
+  if (res !== 'ok') throw new Error(res);
+  log(t().usbOpen, 'ok');
+  // baudrate = ROM baud (115200): порт на стороне Android открыт жёстко на
+  // 115200, а этот адаптер не умеет менять скорость. esptool пропускает
+  // changeBaud при baudrate == 115200 — иначе линк рвётся после смены.
+  const transport = new esptool.Transport(serialPort, false);
+  const loader = new esptool.ESPLoader({ transport, baudrate: 115200, terminal });
+  const chip = await loader.main(mode);
+  return { loader, serialPort, chip };
+}
+
+// Сначала без сброса: плату вводят в download mode вручную (BOOT+RESET), и
+// ROM-загрузчик готов принимать команды сразу. Автосброс здесь только мешает —
+// esptool видит PID 0x1001, берёт UsbJtagSerialReset, дёргает DTR/RTS и
+// перезагружает чип обратно в прошивку, которая USB-CDC может вообще не
+// обслуживать. Автосброс оставлен вторым шансом — для плат на UART-мосте
+// (CP210x/CH340), где он и работает штатно.
+async function openChip() {
+  try {
+    return await connectLoader('no_reset');
+  } catch (e) {
+    log(t().resetFailed(e.message), 'err');
+    log(t().retryWithReset, 'info');
+    try { Android.disconnect(); } catch(_) {}
+    await new Promise(r => setTimeout(r, 800));
+    return await connectLoader('default_reset');
+  }
+}
+
+// ─── Сырая запись (FLASH_DATA) + retry ───────────────────────────────────────
+// esptool-js 0.6.0 не реализует compress:false (writeFlash бросает "Yet to
+// handle Non Compressed writes"), а compressed-путь детерминированно
+// рассинхронизируется на S3 USB-Serial/JTAG. Вызываем низкоуровневые примитивы
+// напрямую: flashBegin (erase) + flashBlock (сырой блок, без deflate-стейта) +
+// retry проваленного блока (esptool.py ретраит, 0.6.0 — нет).
+const BLOCK_RETRY = 4;
+const BLOCK_TIMEOUT_MS = 6000;
+
+async function writeFlashRaw(loader, fileArray, onProgress) {
+  const BS = loader.FLASH_WRITE_SIZE;  // 16384 со стабом
+  for (let f = 0; f < fileArray.length; f++) {
+    const bytes = fileArray[f].data;
+    const addr  = fileArray[f].address;
+    const size  = bytes.length;
+    await loader.flashBegin(size, addr);
+    let seq = 0, off = 0;
+    while (off < size) {
+      let block = bytes.subarray(off, off + BS);
+      if (block.length < BS) {                 // паддинг 0xFF как в esptool.py
+        const padded = new Uint8Array(BS).fill(0xFF);
+        padded.set(block);
+        block = padded;
+      }
+      let lastErr = null;
+      for (let attempt = 1; attempt <= BLOCK_RETRY; attempt++) {
+        try { await loader.flashBlock(block, seq, BLOCK_TIMEOUT_MS); lastErr = null; break; }
+        catch (e) {
+          lastErr = e;
+          // На экран не выводим — transient-ретраи пугали бы пользователя.
+          // В logcat (тег FlashLog) остаются; на экран попадает только финальный
+          // throw, если все попытки на блоке упали.
+          console.log(`  ${fileArray[f].label} seq ${seq}: attempt ${attempt}/${BLOCK_RETRY} — ${e.message}`);
+          await new Promise(r => setTimeout(r, 150));
+        }
+      }
+      if (lastErr) throw lastErr;
+      off += BS; seq++;
+      onProgress(f, Math.min(off, size), size);
+    }
+  }
+  await loader.flashFinish(false);
+}
+
+// ─── Сбор данных разделов ─────────────────────────────────────────────────────
+function parseOffset(str) {
+  const s = (str || '').trim();
+  if (!s) return NaN;
+  return s.toLowerCase().startsWith('0x') ? parseInt(s, 16) : parseInt(s, 10);
+}
+
+function loadParts() {
+  log(t().loading, 'info');
+  return parts.map(p => {
+    const b64 = p.asset ? Android.readAssetBase64(p.asset)
+                        : Android.readPickedBase64(p.slot);
+    const data = b64ToBytes(b64);
+    if (!data.length) throw new Error(t().emptyPart(p.name || p.offset));
+    log(`  ${p.name}: ${data.length} B @ ${p.offset}`);
+    return { data, address: parseOffset(p.offset), label: p.name };
+  });
+}
+
+// ─── Прошивка ─────────────────────────────────────────────────────────────────
+async function doFlash() {
+  const btn = document.getElementById('flashBtn');
+
+  if (!parts.length || parts.some(p => !p.asset && p.slot === undefined)) {
+    log(t().noParts, 'err');
+    return;
+  }
+  if (parts.some(p => isNaN(parseOffset(p.offset)))) {
+    log(t().noOffset, 'err');
+    return;
+  }
+
+  btn.disabled = true;
+  document.getElementById('progressWrap').style.display = 'block';
+  openLog();
+  let session = null;
+
+  try {
+    setProgress(t().syncing, 5);
+    session = await openChip();
+    log(t().chip(session.chip), 'ok');
+
+    const fileArray = loadParts();
+    setProgress(t().flashing, 10);
+
+    const totalBytes = fileArray.reduce((s, r) => s + r.data.length, 0);
+    let writtenTotal = 0, lastIdx = 0;
+
+    await writeFlashRaw(session.loader, fileArray, (idx, written, total) => {
+      if (idx !== lastIdx) {                     // раздел сменился
+        writtenTotal += fileArray[lastIdx].data.length;
+        lastIdx = idx;
+      }
+      const pctPart = total > 0 ? Math.round(written * 100 / total) : 100;
+      const pctAll = 10 + Math.round((writtenTotal + written) / totalBytes * 85);
+      setProgress(`${fileArray[idx].label}: ${pctPart}%`, Math.min(pctAll, 95));
+    });
+
+    setProgress(t().done, 100);
+    log(t().success, 'ok');
+    log(t().afterFlash, 'info');
+  } catch (e) {
+    log(t().error(e.message), 'err');
+    log(t().bootHint, 'info');
+    console.error(e);
+  } finally {
+    try { await session?.serialPort.close(); } catch(_) {}
+    btn.disabled = false;
+  }
+}
+
+async function doErase() {
+  if (!confirm(t().eraseConfirm)) return;
+  const btn = document.getElementById('eraseBtn');
+  btn.disabled = true;
+  openLog();
+  let session = null;
+  try {
+    log(t().erasing, 'info');
+    session = await openChip();
+    log(t().chip(session.chip), 'ok');
+    await session.loader.eraseFlash();
+    log(t().erased, 'ok');
+  } catch (e) {
+    log(t().error(e.message), 'err');
+    log(t().bootHint, 'info');
+    console.error(e);
+  } finally {
+    try { await session?.serialPort.close(); } catch(_) {}
+    btn.disabled = false;
+  }
+}
+
+// ─── Сохранение состояния ─────────────────────────────────────────────────────
+// WebView перезагружается на каждое пересоздание активити (поворот экрана,
+// возврат из системного пикера после того, как систему прижало по памяти).
+// Адреса и номера слотов держим здесь, сами URI файлов — на стороне Android.
+const STORE_KEY = 'espflash.state';
+
+function saveState() {
+  if (embedded) return;
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      lang,
+      parts: parts.map(p => ({ offset: p.offset, slot: p.slot })),
+    }));
+  } catch (_) {}
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return false;
+    const state = JSON.parse(raw);
+    if (state.lang) lang = state.lang;
+    if (!Array.isArray(state.parts) || !state.parts.length) return false;
+    parts = state.parts.map(p => {
+      const part = { offset: p.offset };
+      if (p.slot !== undefined && p.slot !== null) {
+        nextSlot = Math.max(nextSlot, p.slot + 1);
+        // Имя и размер живут в слотах Android. Пусто — значит файла за слотом
+        // больше нет (переустановка, отозванное право): слот не восстанавливаем,
+        // иначе раздел выглядел бы заполненным, а читать было бы нечего.
+        const name = Android.pickedName(p.slot);
+        if (name) {
+          part.slot = p.slot;
+          part.name = name;
+          part.size = parseInt(Android.pickedSize(p.slot), 10) || 0;
+        }
+      }
+      return part;
+    });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// ─── Отрисовка ────────────────────────────────────────────────────────────────
+function renderParts() {
+  const box = document.getElementById('parts');
+  box.innerHTML = '';
+  parts.forEach((p, i) => {
+    const row = document.createElement('div');
+    row.className = 'part';
+
+    const off = document.createElement('input');
+    off.className = 'offset';
+    off.value = p.offset;
+    off.spellcheck = false;
+    off.addEventListener('change', () => { p.offset = off.value; saveState(); });
+
+    const file = document.createElement('button');
+    file.className = 'file' + (p.name ? ' set' : '');
+    file.textContent = p.name ? `${p.name}  ${fmtSize(p.size)}` : t().pickFile;
+    file.addEventListener('click', () => {
+      if (p.slot === undefined) p.slot = nextSlot++;
+      saveState();                       // слот должен пережить пикер
+      Android.pickFile(p.slot);
+    });
+
+    const del = document.createElement('button');
+    del.className = 'del';
+    del.textContent = '✕';
+    del.addEventListener('click', () => { parts.splice(i, 1); renderParts(); saveState(); });
+
+    row.append(off, file, del);
+    box.appendChild(row);
+  });
+}
+
+function applyLang() {
+  const T = t();
+  document.getElementById('langSwitch').innerHTML =
+    lang === 'ru' ? '<b>RU</b> / EN' : 'RU / <b>EN</b>';
+  document.getElementById('subtitle').textContent = embedded
+    ? T.subtitleEmbedded(embedded.name || '', embedded.version || '')
+    : T.subtitleGeneric;
+  document.getElementById('instructions').innerHTML =
+    embedded ? T.instructionsEmbedded : T.instructions;
+  document.getElementById('presetLabel').textContent = T.presetLabel;
+  document.getElementById('addPart').textContent = T.addPart;
+  document.getElementById('flashBtn').textContent = T.flash;
+  document.getElementById('eraseBtn').textContent = T.erase;
+  document.getElementById('logTitle').textContent = T.logTitle;
+  document.getElementById('logClose').textContent = T.close;
+  renderLogBtn();
+  const dot = document.getElementById('usbDot');
+  if (!dot.className.includes('connected') && !dot.className.includes('error')) {
+    document.getElementById('usbStatus').textContent = T.usbNone;
+  }
+  renderParts();
+}
+
+function applyPreset(id) {
+  const preset = PRESETS.find(p => p.id === id) || PRESETS[0];
+  parts = preset.parts.map(p => ({ offset: p.offset }));
+  renderParts();
+}
+
+// ─── События от Android ───────────────────────────────────────────────────────
+window.__usbEvent = function(event) {
+  const dot = document.getElementById('usbDot');
+  const status = document.getElementById('usbStatus');
+  const flash = document.getElementById('flashBtn');
+  const erase = document.getElementById('eraseBtn');
+  if (event === 'connected') {
+    dot.className = 'dot connected';
+    status.textContent = t().usbConnected(Android.deviceInfo());
+    flash.disabled = false;
+    erase.disabled = false;
+  } else if (event === 'disconnected') {
+    dot.className = 'dot';
+    status.textContent = t().usbDetached;
+    flash.disabled = true;
+    erase.disabled = true;
+    log(t().usbDetached, 'err');
+  } else if (event === 'permission_denied') {
+    dot.className = 'dot error';
+    status.textContent = t().usbDenied;
+    log(t().usbDenied, 'err');
+  }
+};
+
+window.__filePicked = function(info) {
+  const p = parts.find(p => p.slot === info.slot);
+  if (!p) return;
+  p.name = info.name;
+  p.size = info.size;
+  renderParts();
+  saveState();
+};
+
+// ─── Инициализация ────────────────────────────────────────────────────────────
+document.getElementById('flashBtn').addEventListener('click', doFlash);
+document.getElementById('eraseBtn').addEventListener('click', doErase);
+document.getElementById('logBtn').addEventListener('click', openLog);
+document.getElementById('logClose').addEventListener('click', closeLog);
+document.getElementById('backdrop').addEventListener('click', closeLog);
+document.getElementById('addPart').addEventListener('click', () => {
+  parts.push({ offset: '' });
+  renderParts();
+});
+document.getElementById('langSwitch').addEventListener('click', () => {
+  lang = lang === 'ru' ? 'en' : 'ru';
+  applyLang();
+  saveState();
+});
+
+const presetSel = document.getElementById('preset');
+PRESETS.forEach(p => {
+  const opt = document.createElement('option');
+  opt.value = p.id;
+  opt.textContent = p.label;
+  presetSel.appendChild(opt);
+});
+presetSel.addEventListener('change', () => { applyPreset(presetSel.value); saveState(); });
+
+// Зашитая прошивка (assets/firmware.json) — режим «в один тап»; без неё
+// показываем пикер файлов.
+try {
+  const raw = Android.embeddedManifest();
+  if (raw) {
+    embedded = JSON.parse(raw);
+    parts = (embedded.parts || []).map(p => ({
+      offset: p.offset,
+      asset: p.file,
+      name: p.file,
+    }));
+    document.getElementById('picker').style.display = 'none';
+  }
+} catch (e) {
+  console.error('bad firmware.json: ' + e.message);
+}
+
+if (!embedded && !loadState()) applyPreset(PRESETS[0].id);
+applyLang();
+
+// Проверяем уже подключённое устройство при старте (JS pull, не native push:
+// push из onCreate гонится с loadUrl и теряется). 'pending' → разрешение
+// запрошено, 'connected' придёт броадкастом после выдачи.
+if (typeof Android !== 'undefined' && Android.checkConnection) {
+  if (Android.checkConnection() === 'connected') window.__usbEvent('connected');
+}
+</script>
+</body>
+</html>

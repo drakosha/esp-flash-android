@@ -1,0 +1,22 @@
+# Android / Gradle
+build/
+.gradle/
+local.properties
+*.apk
+*.aab
+
+# Подпись release-сборки — локальная, в репозиторий не попадает
+keystore.properties
+*.keystore
+*.jks
+
+# Сборочные артефакты esptool-js (см. scripts/bundle-esptool.sh)
+.esptool-build/
+app/src/main/assets/esptool.bundle.js
+
+# Прошивка, зашиваемая в APK (режим «в один тап») — своя у каждого форка
+app/src/main/assets/firmware.json
+app/src/main/assets/*.bin
+
+# macOS
+.DS_Store

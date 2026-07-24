@@ -1,0 +1,16 @@
+esp-flash-android bundles third-party components at build time.
+
+esptool-js
+  https://github.com/espressif/esptool-js
+  Copyright Espressif Systems (Shanghai) CO LTD
+  Licensed under the Apache License, Version 2.0
+  http://www.apache.org/licenses/LICENSE-2.0
+
+  Fetched from npm and bundled into app/src/main/assets/esptool.bundle.js by
+  scripts/bundle-esptool.sh. The bundle is not stored in this repository.
+
+usb-serial-for-android
+  https://github.com/mik3y/usb-serial-for-android
+  Licensed under the MIT License
+
+  Resolved as a Gradle dependency (com.github.mik3y:usb-serial-for-android).
