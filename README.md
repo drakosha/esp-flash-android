@@ -58,6 +58,13 @@ no storage permission.
 ./gradlew assembleRelease       # APK in app/build/outputs/apk/release/
 ```
 
+A fork shipping its own firmware usually wants its own identity too:
+
+```bash
+./gradlew assembleRelease -PappId=com.acme.flasher -PappLabel="Acme Flasher" \
+                          -PversionName=1.2.3 -PversionCode=10203
+```
+
 The esptool-js bundle is a build artifact of a third-party package, so it is not
 committed. On Windows, run the same thing by hand:
 

@@ -80,7 +80,7 @@
 <body>
 
 <div class="head">
-  <h1>ESP Flash</h1>
+  <h1 id="title">ESP Flash</h1>
   <div class="lang" id="langSwitch"></div>
 </div>
 <div class="sub" id="subtitle"></div>
@@ -580,8 +580,12 @@ function applyLang() {
   const T = t();
   document.getElementById('langSwitch').innerHTML =
     lang === 'ru' ? '<b>RU</b> / EN' : 'RU / <b>EN</b>';
+  // Сборка со своей прошивкой представляется её именем, а версия уходит в
+  // подзаголовок: пользователю важно, что именно он сейчас зальёт.
+  document.getElementById('title').textContent =
+    (embedded && embedded.name) ? embedded.name : 'ESP Flash';
   document.getElementById('subtitle').textContent = embedded
-    ? T.subtitleEmbedded(embedded.name || '', embedded.version || '')
+    ? (embedded.version || '')
     : T.subtitleGeneric;
   document.getElementById('instructions').innerHTML =
     embedded ? T.instructionsEmbedded : T.instructions;

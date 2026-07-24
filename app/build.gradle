@@ -11,6 +11,7 @@ plugins {
 def appIdProp = project.hasProperty('appId') ? project.property('appId') : 'io.github.drakosha.espflash'
 def versionNameProp = project.hasProperty('versionName') ? project.property('versionName') : '1.0.0'
 def versionCodeProp = project.hasProperty('versionCode') ? project.property('versionCode').toInteger() : 1
+def appLabelProp = project.hasProperty('appLabel') ? project.property('appLabel') : 'ESP Flash'
 
 def keystorePropsFile = rootProject.file('keystore.properties')
 def keystoreProps = new Properties()
@@ -39,6 +40,7 @@ android {
         targetSdk 36
         versionCode versionCodeProp
         versionName versionNameProp
+        manifestPlaceholders = [appLabel: appLabelProp]
     }
     buildTypes {
         release {

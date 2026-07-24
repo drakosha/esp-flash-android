@@ -58,6 +58,13 @@ USB-Serial/JTAG при опущенном DTR не читает свой OUT-end
 ./gradlew assembleRelease       # APK в app/build/outputs/apk/release/
 ```
 
+Форк со своей прошивкой обычно хочет и своё имя:
+
+```bash
+./gradlew assembleRelease -PappId=com.acme.flasher -PappLabel="Acme Flasher" \
+                          -PversionName=1.2.3 -PversionCode=10203
+```
+
 Бандл esptool-js — сборочный артефакт чужого пакета, поэтому в репозитории его
 нет. На Windows то же самое руками:
 
